@@ -59,6 +59,46 @@ class ScopePolicy:
                 raise ValueError("required_headers must be an object")
             if any("\n" in f"{key}{item}" or "\r" in f"{key}{item}" for key, item in headers.items()):
                 raise ValueError("required_headers cannot contain newlines")
+            authorization_confirmed = value.get("authorization_confirmed", False)
+            if type(authorization_confirmed) is not bool:
+                raise ValueError("authorization_confirmed must be a boolean")
+            allow_private_targets = value.get("allow_private_targets", False)
+            if type(allow_private_targets) is not bool:
+                raise ValueError("allow_private_targets must be a boolean")
+
+            features = value.get("features", {})
+            if not isinstance(features, dict):
+                raise ValueError("features must be an object")
+            if any(type(enabled) is not bool for enabled in features.values()):
+                raise ValueError("feature flags must be booleans")
+
+            targets = value.get("targets", [])
+            if not isinstance(targets, list):
+                raise ValueError("targets must be a list")
+            for rule in targets:
+                if not isinstance(rule, dict) or not isinstance(rule.get("host"), str) or not rule["host"].strip():
+                    raise ValueError("target rules must be objects with a non-empty host")
+                if type(rule.get("include_subdomains", False)) is not bool:
+                    raise ValueError("include_subdomains must be a boolean")
+                prefixes = rule.get("path_prefixes", [])
+                if not isinstance(prefixes, list) or any(
+                    not isinstance(prefix, str) or not prefix.startswith("/")
+                    for prefix in prefixes
+                ):
+                    raise ValueError("path_prefixes must be a list of absolute paths")
+
+            excluded_hosts = value.get("excluded_hosts", [])
+            if not isinstance(excluded_hosts, list) or any(
+                not isinstance(host, str) or not host.strip() for host in excluded_hosts
+            ):
+                raise ValueError("excluded_hosts must be a list of non-empty host patterns")
+
+            local_roots = value.get("allowed_local_roots", [])
+            if not isinstance(local_roots, list) or any(
+                not isinstance(root, str) or not root.strip() for root in local_roots
+            ):
+                raise ValueError("allowed_local_roots must be a list of non-empty paths")
+
             self.config = value
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             self.load_error = str(exc)
@@ -84,7 +124,7 @@ class ScopePolicy:
     def features(self) -> Dict[str, bool]:
         self._refresh_if_changed()
         configured = self.config.get("features", {})
-        return {name: bool(configured.get(name, False)) for name in FEATURES}
+        return {name: configured.get(name) is True for name in FEATURES}
 
     @property
     def required_headers(self) -> Dict[str, str]:
@@ -100,7 +140,7 @@ class ScopePolicy:
             "load_error": self.load_error,
             "program": self.config.get("program", ""),
             "program_url": self.config.get("program_url", ""),
-            "authorization_confirmed": bool(self.config.get("authorization_confirmed", False)),
+            "authorization_confirmed": self.config.get("authorization_confirmed") is True,
             "expires_on": self.config.get("expires_on"),
             "expired": self._expired(self.config.get("expires_on")),
             "target_count": len(self.config.get("targets", [])),
@@ -114,7 +154,7 @@ class ScopePolicy:
             raise ScopeError(f"Scope file missing: {self.path}; run 'agent-chain scope init'")
         if self.load_error:
             raise ScopeError(f"Invalid scope file: {self.load_error}")
-        if not self.config.get("authorization_confirmed", False):
+        if self.config.get("authorization_confirmed") is not True:
             raise ScopeError("authorization_confirmed must be true")
         if self._expired(self.config.get("expires_on")):
             raise ScopeError("Authorization is expired or expires_on is invalid")
@@ -138,7 +178,7 @@ class ScopePolicy:
         return host, parsed.path or "/"
 
     def _assert_not_private(self, host: str) -> None:
-        if self.config.get("allow_private_targets", False):
+        if self.config.get("allow_private_targets") is True:
             return
         if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
             raise ScopeError(f"Private/local target blocked: {host}")
